@@ -1,0 +1,285 @@
+================================================================================
+TABDECK - TAM PROJE TEKNIK DOKUMANTASYONU VE GELISTIRME GECMISI
+================================================================================
+
+1. PROJENIN AMACI VE VIZYONU
+--------------------------------------------------------------------------------
+- Amac: Eski bir Android 10 tableti (ornegin Casper tablet veya herhangi bir
+  Android tablet/telefon) Wi-Fi ve USB Kablo (ADB) uzerinden Windows 10/11
+  bilgisayara baglayarak, Elgato Stream Deck benzeri ozellestirilebilir bir
+  "PC Kontrol Deck'i" haline getirmek.
+- Acik Kaynak (GitHub) Hedefi:
+  * Baska insanlarin bilgisayarlarinda (Windows 10 ve Windows 11; NVIDIA, AMD
+    ve Intel ekran kartlari) yonetici izni gerektirmeden evrensel calismasi.
+  * Sabit kullanici dosya yollarinin (C:\Users\Ahmet gibi) kesinlikle
+    kullanilmamasi; tum yollarin os.environ ve dinamik yollarla bulunmasi.
+  * Baska insanlarin farkli cozunurlukteki tablet ve telefonlarina uymasi
+    icin tamamen esnek (responsive) tasarim.
+- Hibrit Mimari Karari:
+  * PC Tarafi ("Beyin"): Saf Python (FastAPI + WebSocket + Tkinter GUI). Tum
+    donanim izleme, ses karistirma, uygulama tarama, dosya gezme ve kullanicinin
+    olusturdugu widget duzeni (user_layout.json) PC'de tutulur.
+  * Tablet Tarafi ("Kumanda"): Java tabanli Native Android APK (TabDeck_Android)
+    icindeki WebView (veya tarayici PWA) uzerinden calisan hafif HTML/CSS/JS
+    arayuzu. Bu sayede PC tarafinda yeni widget eklendiginde APK'yi yeniden
+    derlemeye gerek kalmaz; tablet baglandigi an guncel arayuzu PC'den ceker.
+
+2. TAM KLASOR VE DOSYA YAPISI (21 DOSYA)
+--------------------------------------------------------------------------------
+TabDeck/
+├── .gitignore                        # venv, __pycache__, user_layout.json, adb, Gradle build gizler
+├── requirements.txt                  # Python bagimliliklari
+├── TabDeck_Baslat.bat                # Tek tikla venv + pip kontrol + konsolsuz baslatici
+├── .github/workflows/build_apk.yml   # GitHub Actions ile bulutta otomatik APK derleyici
+├── adb/                              # (Opsiyonel) Google Platform-Tools (adb.exe ve .dll dosyalari)
+├── pc_server/
+│   ├── pc_gui.py                     # Tkinter PC Kontrol Merkezi (Masaustu GUI)
+│   ├── main.py                       # FastAPI sunucusu, UDP kesfi, WebSocket hub, varsayilan duzen
+│   ├── system_stats.py               # Evrensel CPU, GPU, RAM, Ag, Disk okuyucu
+│   ├── audio_controller.py           # Pycaw evrensel ses karistirici, mikrofon mute, medya tuslari
+│   ├── tools.py                      # Uygulama tarayici, dosya gezgini, aksiyon/guc calistirici
+│   └── data/
+│       └── user_layout.json          # Kullanicinin kaydettigi duzen (otomatik olusur)
+├── tablet_ui/
+│   ├── manifest.json                 # PWA tam ekran yatay uygulama tanimi
+│   ├── index.html                    # Sol dikey bar, 8x3 izgarasi, cekmeceler, ekleme modali
+│   ├── style.css                     # Android Chrome uyumlu karanlik tema ve yerlesim
+│   └── app.js                        # Dokunmatik surukle-birak motoru, canli veri, 59 ogeli katalog
+└── TabDeck_Android/
+    ├── settings.gradle
+    ├── build.gradle
+    ├── gradle.properties
+    ├── gradle/wrapper/gradle-wrapper.properties
+    └── app/
+        ├── build.gradle              # namespace com.tabdeck.app, minSdk 24, targetSdk 34, Java 17
+        └── src/main/
+            ├── AndroidManifest.xml   # Internet, HTTP izni (usesCleartextTraffic), yatay kilit
+            └── java/com/tabdeck/app/
+                └── MainActivity.java # Native baglanti ekrani, USB Debug kontrolu, UDP bulucu, WebView
+
+3. ILETISIM PROTOKOLLERI (HTTP, WEBSOCKET, UDP, ADB)
+--------------------------------------------------------------------------------
+A) HTTP & WebSocket (Port 8000):
+   - FastAPI + Uvicorn host="0.0.0.0", port=8000 uzerinde calisir.
+   - Wi-Fi Modu: Tablet http://<PC_YEREL_IP>:8000 adresine baglanir.
+   - USB Kablo (ADB) Modu: PC'den "adb reverse tcp:8000 tcp:8000" calistirilir.
+     Tablet kablo uzerinden http://localhost:8000 adresine sifir gecikmeyle
+     baglanir ve ayni anda sarj olur.
+   - Onbellek Engelleme (No-Cache): main.py icindeki HTTP middleware tum
+     yanitlara "Cache-Control: no-store, no-cache, must-revalidate, max-age=0"
+     basligi ekler. Ayrica index.html dosya linklerinde ?v=6 surumu ve Android
+     WebView'da LOAD_NO_CACHE kullanilir.
+
+B) Otomatik PC Kesfi / UDP Discovery (Port 8001):
+   - PC sunucusu arka planda UDP 8001 portunu dinler.
+   - Android APK'daki "PC'yi Agda Bul" butonuna basildiginda 255.255.255.255:8001
+     adresine "TABDECK_DISCOVER" yayin paketi atilir.
+   - PC sunucusu "TABDECK_HERE|<PC_ADI>|<YEREL_IP>|8000" yanitini doner ve APK
+     IP kutusunu otomatik doldurup kaydeder.
+
+C) WebSocket Mesajlasma (/ws):
+   - PC -> Tablet:
+     * init: Kayitli veya varsayilan layout JSON'u ve pc_name.
+     * stats (1.5s): cpu, ram, gpu, gpu_temp, net_dl, net_ul, disks.
+     * audio_state (1.5s + islem aninda): master_vol, master_muted, mic_muted,
+       sessions (en fazla 8 aktif ses uygulamasi: name, label, vol, muted).
+     * apps_list: Kurulu tum uygulamalar (name, path).
+     * files_list: Klasor icerigi (path, items).
+   - Tablet -> PC:
+     * set_master_vol, toggle_master_mute, toggle_mic_mute
+     * set_app_vol, toggle_app_mute
+     * media (prev, playpause, next)
+     * action (kind: app, url, hotkey, snippet, media, vol_step, vol_set, power)
+     * get_apps, get_files, open_file
+     * save_layout, reset_layout
+
+4. COZULEN TUM KRITIK HATALAR VE DERIN TARAMA GECMISI
+--------------------------------------------------------------------------------
+1) style.css icine HTML yapistirilmasi ve CSS uyarisi:
+   - style.css hatasi duzeltildi; ayrica -webkit-appearance: slider-vertical
+     yanina standart "appearance: slider-vertical;" eklenerek VS Code uyarisi
+     giderildi.
+2) "Sistemde 'adb' komutu bulunamadi" hatasi:
+   - Kullanicinin Windows PATH ayariyla ugrasmamasi icin pc_gui.py once proje
+     icindeki "TabDeck/adb/adb.exe" yolunu kontrol edecek, yoksa sistem PATH'ine
+     bakacak sekilde guncellendi.
+3) Android Chrome Onbellek (Cache) Kilidi:
+   - Kod degisikliklerinin tablete gecmemesine neden olan Chrome cache sorunu
+     FastAPI no_cache_middleware + ?v=6 + WebView LOAD_NO_CACHE ile cozuldu.
+4) Silme (X) butonunun calismamasi:
+   - app.js'de el.appendChild(del) sonrasinda "el.innerHTML +=" yapildigi icin
+     butonun click olayinin silindigi tespit edildi. Icerik .w-body icine
+     konuldu ve .del-badge en sona eklendi; boyutu 26-30px yapildi.
+5) Android dokunmatik ekranda surukle-birak (drag-drop) calismamasi:
+   - HTML5 draggable mobil tarayicilarda calismadigi ve tarayici scroll
+     hareketiyle pointercancel tetikledigi tespit edildi.
+   - Cozum: Pointer Events (onpointerdown/move/up) + CSS "touch-action: none"
+     + "overscroll-behavior: none" ile parmak altinda canli hayalet kart
+     (drag-ghost) ve yesil/kirmizi hedef onizlemesi yapildi. Ayrica ust duzenleme
+     cubuguna dokunarak yonlendirme oklar (Sol/Yukari/Asagi/Sag), Boyut ve Sil
+     butonlari eklendi.
+6) Widget'larin ust uste binmesi (Collision):
+   - getCollisions() fonksiyonu ile hedef kareler kontrol edilir; bos ise
+     tasir, tek widget ile cakismada iki taraf sigiyorsa yer degistirir (swap).
+7) Ses karistiricida parmakla suruklerken cubugun sifirlanmasi:
+   - 1.5 saniyede bir innerHTML="" ile liste bastan cizildigi icin olusan
+     kayma, "isSliding" kilidi ve sadece mevcut input degerini guncelleyen
+     akilli DOM kontrolu ile cozuldu.
+8) Ayni widget'tan 2 tane eklenince ikincisinin guncellenmemesi:
+   - Tekil id ("v-cpu", "v-clock") yerine CSS class ve querySelectorAll
+     yapisina gecildi.
+9) Turkce Windows'ta typeperf GPU ondalik virgul hatasi:
+   - Turkce Windows'ta typeperf ciktisi ondaligi virgul (",") ile verdigi icin
+     split(",") sayiyi bozuyordu. csv.reader + .replace(",", ".") ile cozuldu.
+10) pycaw surum farki, sahte mikrofon mute ve asenkron donma:
+   - Eski/yeni pycaw surumleri icin evrensel _get_ep() yardimcisi yazildi.
+   - SendMessageW yerine AudioUtilities.GetMicrophone() ile gercek Windows
+     mikrofon susturma ve canli mic_muted geri bildirimi eklendi.
+   - Senkron psutil/pycaw cagrilari asyncio.to_thread() icine alindi.
+11) Android Chrome 100vh tasma ve Ses Paneli ekran disina tasma hatasi:
+   - Chrome adres cubugu varken 100vh ekrandan ~60px tasiyordu; html, body
+     "position: fixed; top: 0; right: 0; bottom: 0; left: 0;" ile kilitlendi.
+   - CSS Grid satirlarinin tasmasini engellemek icin "minmax(0, 1fr)" ve dikey
+     slider icin "height: 1px; flex: 1;" kullanildi.
+   - Sol bar butonlari kucultuldu, space-between yerine ustten hizali normal
+     bosluklar ve ayirici cizgiler konuldu (toplam yukseklik ~328px).
+
+5. PC MODULLERININ DETAYLARI
+--------------------------------------------------------------------------------
+A) TabDeck_Baslat.bat & requirements.txt:
+   - Paketler: fastapi, uvicorn[standard], psutil, pycaw, comtypes, pyautogui,
+     pyperclip, nvidia-ml-py.
+   - Her acilista venv yoksa kurar, "pip install -r requirements.txt -q" ile
+     eksikleri otomatik yukler ve pythonw.exe ile konsolsuz pc_gui.py acar.
+
+B) pc_server/pc_gui.py (Masaustu Kontrol Merkezi):
+   - 580x500 koyu tema (#0f172a) Tkinter arayuzu.
+   - Wi-Fi IP + "Adresi Kopyala" butonu, USB (ADB) "Bagla" butonu.
+   - Sunucu Baslat/Durdur, Tarayicida Onizle, Temizlenebilir Canli Log Konsolu.
+   - "Baslangic: ACIK/KAPALI" butonu: Windows Startup klasorunde
+     (%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup) otomatik
+     TabDeck_AutoStart.bat olusturur/siler.
+
+C) pc_server/system_stats.py:
+   - NVIDIA varsa nvidia-ml-py (pynvml) ile GPU % ve GPU Sicakligi (C).
+   - NVIDIA yoksa Windows PDH typeperf ile AMD/Intel/NVIDIA GPU 3D kullanim %.
+   - psutil ile CPU %, RAM %, anlik Download/Upload (MB/s) ve ilk 3 sabit
+     diskin doluluk yuzdeleri.
+
+D) pc_server/audio_controller.py:
+   - Ana ses seviyesi okuma/ayarlama/susturma.
+   - Gercek mikrofon susturma ve durum okuma.
+   - Ilk 8 aktif ses uygulamasinin (Chrome, Discord, Spotify vb.) ses ayari.
+   - Medya tuslari (prevtrack, playpause, nexttrack).
+
+E) pc_server/tools.py:
+   - scan_installed_apps(): PowerShell "Get-StartApps" (UTF-8) ile Microsoft
+     Store (UWP) uygulamalari dahil tum kurulu uygulamalari + Masaustu ve
+     Baslat Menusu .lnk/.url kisayollarini tarar. UWP uygulamalari
+     "explorer.exe shell:AppsFolder\<AppID>" ile baslatilir.
+   - list_directory(): Masaustu, Indirilenler, Belgeler ve tum diskleri
+     listeler; klasor gezinme ve dosya acma saglar (. ve $ gizlileri atlar).
+   - run_action(): app, url, hotkey, snippet (panoya kopyala + ctrl+v), media,
+     vol_step (+/-2 adim), power (lock, monitor_off, sleep, restart, shutdown).
+
+6. TABLET ARAYUZU, SOL BAR VE VARSAYILAN 8x3 DUZEN (version: 5)
+--------------------------------------------------------------------------------
+A) Sol Dikey Bar (56px genislik):
+   - Ust: [Baglanti Rozeti], [Tum Uygulamalar], [Dosya Gezgini]
+   - Cizgi (side-divider)
+   - Orta: [1], [2], [3] (Sayfa butonlari; Pano Gecmisi buradan kaldirildi)
+   - Cizgi (side-divider)
+   - Alt: [Duzenle & Ekle], [Varsayilana Sifirla]
+
+B) Sayfa 1 - "Ana Kontrol" (8x3 = 24/24 Hucre Tam Dolu):
+   - (1,1) 2x2: Sistem Monitoru (CPU %, GPU %, RAM %, GPU Isi)
+   - (1,3) 2x1: Internet Hizi (Download/Upload MB/s)
+   - (3,1) 3x1: Medya Oynatici (Onceki / Oynat-Durdur / Sonraki)
+   - (3,2) 1x1: Masaustu (win+d)         | (4,2) 1x1: Saat
+   - (3,3) 1x1: Gorev Yon. (ctrl+sh+esc)| (4,3) 1x1: PC Kilitle
+   - (5,2) 1x2: Ana Ses Dikey Fader + Mute
+   - (6,1) 2x1: Diskler (C:, D:)        | (8,1) 1x1: Ekran Al (win+shift+s)
+   - (6,2) 1x1: Dosyalar (explorer)     | (7,2) 1x1: Tarayici | (8,2) 1x1: Pano (win+v)
+   - (6,3) 1x1: Kopyala (ctrl+c)        | (7,3) 1x1: Yapistir | (8,3) 1x1: Ekran Kapat
+
+C) Sayfa 2 - "Ses Studyosu" (8x3 = 24/24 Hucre Tam Dolu - Sadece Ses):
+   - (1,1) 4x3: Dinamik Uygulama Ses Karistirici
+   - (5,1) 1x3: Ana Ses Dikey Fader
+   - (6,1) 1x1: Mikrofon Sustur | (7,1) 1x1: Sesi Sustur | (8,1) 1x1: Ses Ayari (ms-settings:sound)
+   - (6,2) 1x1: Ses +            | (7,2) 1x1: Ses -       | (8,2) 1x1: Ses %50
+   - (6,3) 3x1: Medya Kontrol
+
+D) Sayfa 3 - "Araclar & Guc" (8x3 = 24/24 Hucre Tam Dolu):
+   - (1,1) 2x1: Saat & Tarih | (1,2) 2x1: Pomodoro Sayaci | (1,3) 2x1: Kronometre
+   - (3,1) 2x1: Diskler | (3,2) Yeni Masaustu | (4,2) Tam Ekran | (3,3) Sol Masaustu | (4,3) Sag Masaustu
+   - (5,1) Kes | (6,1) Geri Al | (5,2) Kaydet | (6,2) Alt+Tab | (5,3) YouTube | (6,3) ChatGPT
+   - (7,1) PC Kilitle | (8,1) Ekran Kapat | (7,2) Uyku Modu | (8,2) Yeniden Baslat | (7,3) Arama Ac | (8,3) Ayarlar
+
+E) Gruplandirilmis Katalog (7 Kategori, 59 Hazir Oge + Ozel Buton Formu):
+   - Sistem & Donanim (6), Saat & Zaman (4), Ses & Medya (14),
+     Masaustu & Pencere (13), Klavye & Duzenleme (8), Guc & Ekran (5),
+     Uygulama & Web (9).
+
+7. ANDROID APK (TabDeck_Android) VE DERLEME REHBERI
+--------------------------------------------------------------------------------
+- Paket: com.tabdeck.app | minSdk: 24 (Android 7+) | compile/targetSdk: 34 | Java 17
+- Gradle: 8.7 | Android Gradle Plugin: 8.5.2 | AndroidX gerektirmez (saf Android SDK)
+- MainActivity.java Ozellikleri:
+  * Acilista ve onResume()'da Settings.Global.DEVELOPMENT_SETTINGS_ENABLED ve
+    ADB_ENABLED degerlerini kontrol eder.
+  * Kapaliysa uyari cikarir: Gelistirici Secenekleri aciksa dogrudan
+    Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS sayfasini, kapaliysa
+    Settings.ACTION_DEVICE_INFO_SETTINGS sayfasini acar.
+  * UDP 8001 ile PC'yi otomatik bulur ve son IP'yi SharedPreferences'ta saklar.
+  * FLAG_KEEP_SCREEN_ON (ekran kapanmaz), sensorLandscape (yatay kilit),
+    IMMERSIVE_STICKY (ust ve alt sistem cubuklarini gizleyen tam ekran),
+    usesCleartextTraffic="true" (yerel HTTP izni), LOAD_NO_CACHE.
+  * Geri tusunda yanlislikla cikmamak icin "Baglanti ekranina donulsun mu?" sorar.
+- Android Studio ile Derleme:
+  1) TabDeck_Android/gradle/wrapper/gradle-wrapper.properties ekli olmali (Gradle 8.7).
+  2) Android Studio -> Open -> TabDeck_Android klasoru secilir -> Gradle Sync beklenir.
+  3) USB Hata Ayiklama acik tablet takiliyken yesil Run (▶) butonuyla dogrudan
+     tablete yuklenir veya Build -> Build APK(s) ile app-debug.apk uretilir.
+- Alternatif (GitHub Actions):
+  * .github/workflows/build_apk.yml ile main dalina push yapildiginda bulutta
+    otomatik APK derlenip TabDeck-APK artifact olarak indirilebilir.
+
+8. YAPILACAKLAR LISTESI: HENUZ EKLENMEMIS 20 YENI WİDGET FIKRI (v5.0 PLANI)
+--------------------------------------------------------------------------------
+(Gemini ve Claude onerilerinden ayiklanan, bizde henuz olmayan saglam fikirler)
+
+A) Pencere & Ekran Kontrolu:
+   1. Aktif Pencere Ustte Sabitle (1x1 - SetWindowPos HWND_TOPMOST)
+   2. Acik Pencereler Listesi (2x2 - acik pencereleri goster, one getir / kapat)
+   3. Pencere & Monitor Tasiyici (2x1 - sol/sag yari veya diger monitore tasi)
+   4. Windows Koyu / Acik Tema Degistirici (1x1 - winreg)
+   5. Ekran Parlakligi Kaydirici (2x1 - laptop/destekli monitor)
+
+B) Islem, Sistem & Guc Yonetimi:
+   6. En Cok Tuketen Islemler & Uygulama Kapatici (2x2 - psutil ile listele/kapat)
+   7. Surec Onceligi Degistirici (2x2 - CPU onceligini Yuksek/Normal/Dusuk yap)
+   8. Uyanik Kal / Uyku Engelleyici (1x1 - SetThreadExecutionState)
+   9. Guc Plani Secici (1x1 - powercfg Yuksek Performans / Dengeli / Tasarruf)
+  10. Geri Donusum Kutusu (1x1 - boyut goster ve bosalt)
+  11. PC Acik Kalma Suresi / Uptime (1x1)
+
+C) Ag, Ses & Otomasyon:
+  12. Yerel IP, Wi-Fi Sinyali, Canli Ping & DNS Temizle (2x1 - ipconfig /flushdns)
+  13. Mikrofon Canli Ses Seviye Olcer (2x1 - VU meter)
+  14. Eylem Zamanlayici (2x1 - sure bitince PC Uyut / Kapat / Sesi Kapat)
+  15. Cok Adimli Makro / Sahne Secici (2x1 / 2x2 - zincirleme profil aksiyonlari)
+
+D) Gunluk Araclar & Bilgi:
+  16. Klavye Durumu (Caps/Num/Scroll Lock) & Dil Gosterge/Degistirici (1x1)
+  17. Ekran Renk Secici (1x1 - farenin altindaki piksel HEX kodunu kopyala)
+  18. Hizli Notlar (2x2 - tabletten yazilan notlari PC'de kalici sakla)
+  19. Dunya Saatleri (2x1 - 3 farkli sehrin saati)
+  20. Son Yakalanan Ekran Goruntusu (2x1 - klasordeki son dosyanin adi/saati)
+
+* Riskli / Ek Program Gerektirdigi Icin Elenenler:
+  - Ekran Hz degistirici (yanlis Hz siyah ekran riski)
+  - Gece Isigi / Bildirim Susturucu (Win 10/11 guncellemelerinde registry bozulmasi)
+  - Ses cikis aygiti otomatik degistirici (guncel pycaw destegi yok, harici exe ister)
+  - OBS Kontrolu (ekstra OBS WebSocket ayari gerektirir)
+  - Yazici kuyrugu / Kamera erisim gecmisi / Olay gunlugu hatalari (nis & yavas WMI)
+================================================================================

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="mobile-web-app-capable" content="yes">
+    <link rel="manifest" href="/static/manifest.json?v=6">
+    <title>TabDeck</title>
+    <link rel="stylesheet" href="/static/style.css?v=6">
+</head>
+<body>
+    <aside id="sidebar">
+        <div id="conn-badge" class="side-btn" title="Bağlantı">🔴</div>
+        <button class="side-btn" onclick="openDrawer('apps')" title="Tüm Uygulamalar">📱</button>
+        <button class="side-btn" onclick="openDrawer('files')" title="Dosya Gezgini">📁</button>
+
+        <div class="side-divider"></div>
+
+        <div id="page-dots"></div>
+
+        <div class="side-divider"></div>
+
+        <button id="edit-btn" class="side-btn" onclick="toggleEditMode()" title="Düzenle & Ekle">✏️</button>
+        <button class="side-btn" onclick="resetLayout()" title="Varsayılana Sıfırla">🔄</button>
+    </aside>
+
+    <main id="main-area">
+        <header id="top-bar">
+            <span id="page-title">Ana Kontrol</span>
+            <div id="edit-bar" class="hidden">
+                <div id="selected-controls" class="hidden">
+                    <button class="nudge-btn" onclick="nudgeSelected(-1,0)">⬅️</button>
+                    <button class="nudge-btn" onclick="nudgeSelected(0,-1)">⬆️</button>
+                    <button class="nudge-btn" onclick="nudgeSelected(0,1)">⬇️</button>
+                    <button class="nudge-btn" onclick="nudgeSelected(1,0)">➡️</button>
+                    <button class="nudge-btn" onclick="cycleSizeSelected()">📐 Boyut</button>
+                    <button class="nudge-btn del-tool" onclick="deleteSelected()">🗑️ Sil</button>
+                </div>
+                <span id="edit-hint">Sürükle veya dokunup oklarla taşı</span>
+                <button class="add-inline-btn" onclick="addPage()">📄 +Sayfa</button>
+                <button class="add-inline-btn" style="background:#238636" onclick="openAddModal()">➕ Widget Ekle</button>
+            </div>
+        </header>
+        <div id="grid-container"></div>
+    </main>
+
+    <div id="drawer" class="hidden">
+        <div class="drawer-header">
+            <h3 id="drawer-title">Panel</h3>
+            <button onclick="closeDrawer()">✖</button>
+        </div>
+        <div id="drawer-content"></div>
+    </div>
+
+    <div id="add-modal" class="modal hidden">
+        <div class="modal-box wide-modal">
+            <div class="modal-head">
+                <h3>➕ Gruplanmış Widget & Araç Kataloğu</h3>
+                <button class="btn-cancel" onclick="closeAddModal()">✖</button>
+            </div>
+            <div id="preset-categories"></div>
+            <details class="custom-details">
+                <summary>🛠️ Özel Buton Oluştur</summary>
+                <div class="custom-form">
+                    <input id="w-title" type="text" placeholder="Başlık">
+                    <input id="w-icon" type="text" value="⚡" placeholder="İkon">
+                    <select id="w-kind">
+                        <option value="url">Web Sitesi Aç</option>
+                        <option value="app">Program Aç (.exe)</option>
+                        <option value="hotkey">Klavye Kısayolu (ctrl+c)</option>
+                        <option value="snippet">Hazır Metin Yapıştır</option>
+                    </select>
+                    <input id="w-target" type="text" placeholder="Hedef (URL / Yol / Kısayol)">
+                    <button class="btn-save" onclick="addCustomButton()">Özel Butonu Ekle</button>
+                </div>
+            </details>
+        </div>
+    </div>
+
+    <script src="/static/app.js?v=6"></script>
+</body>
+</html>

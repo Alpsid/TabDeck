@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+psutil
+pycaw
+comtypes
+pyautogui
+pyperclip
+nvidia-ml-py

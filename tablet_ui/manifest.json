@@ -1,0 +1,9 @@
+{
+  "name": "TabDeck",
+  "short_name": "TabDeck",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17"
+}
